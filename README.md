@@ -40,7 +40,7 @@ DuoSeat gives him **his own cursor and his own keyboard on your PC**. You both w
 
 Shortcut for B: `DuoSeat.exe --connect 192.168.0.106 --pin 1234 --live` connects and opens Live view straight away. For A: `DuoSeat.exe --host --b-screen 2` puts B on the second screen in the list.
 
-> Both laptops need the same DuoSeat version (1.4 or newer). Older ones can't connect because they don't encrypt.
+> Put the same DuoSeat version on both laptops. 1.5 is the newest. Versions before 1.4 can't connect because they don't encrypt.
 
 ## No app? Use a browser (phone works)
 
