@@ -12,8 +12,10 @@ namespace DuoSeat
     //   byte type, int32 a, int32 b, int32 c   (little endian)
     public static class Proto
     {
-        public const int TcpPort = 47800;
-        public const int UdpPort = 47801;
+        public static readonly int TcpPort = Port();
+        public static readonly int UdpPort = TcpPort + 1;
+        // DUOSEAT_PORT is for tests: a second DuoSeat next to the one in use
+        static int Port() { int p; return int.TryParse(Environment.GetEnvironmentVariable("DUOSEAT_PORT"), out p) && p > 1024 && p < 65535 ? p : 47800; }
         public const string Hello = "DUOSEAT2";      // v2 = encrypted (Secure.cs). "DUOSEAT1" was plain text.
         public const string DiscoverMsg = "DUOSEAT?";
 
@@ -27,7 +29,8 @@ namespace DuoSeat
         public const byte Center = 8;   // put B cursor in middle of its area
         public const byte MoveAbs = 9;  // a,b = position inside B's area, 0..10000 (touch screens)
         public const byte Char = 10;    // a = unicode char, c = mods (1 Ctrl, 2 Alt, 4 Shift) (phone keyboards)
-        public const byte Stream = 11;  // a = 1 start / 0 stop the live picture
+        public const byte Stream = 11;  // a = 1 start / 0 stop the live picture, b = 1 B draws its own cursor, c = 1 changed parts only
+        public const byte Browser = 13; // open a separate browser for B on A's PC
         public const byte Ack = 12;     // client has shown a frame, send the next one
 
         // host -> app messages: byte kind, int32 length, payload
@@ -35,6 +38,8 @@ namespace DuoSeat
         public const byte MsgPong = 2;  // echoes the client's Ping value (for the lag readout)
         public const byte MsgArea = 3;  // int32 width, int32 height of B's screen
         public const byte MsgHint = 4;  // byte 1 = B's screen is the one Player A is sitting at (no TV): watch it in Live view
+
+        public const byte MsgPatch = 5; // changed parts of the screen (Feed.cs), for apps that ask with Stream c=1
 
         public const int PacketSize = 13;
 
@@ -196,7 +201,10 @@ namespace DuoSeat
 
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, int flags);
-        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")] static extern IntPtr RealForeground();
+        [DllImport("user32.dll")] public static extern IntPtr SetActiveWindow(IntPtr h);
+        public static Func<IntPtr> TestForeground;     // test/InjectorTest.cs runs on a hidden desktop, which has no foreground window
+        public static IntPtr GetForegroundWindow() { return TestForeground != null ? TestForeground() : RealForeground(); }
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);

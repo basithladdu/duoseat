@@ -35,6 +35,9 @@
   #app { position:fixed; inset:0; display:none; flex-direction:column; }
   #stage { position:relative; flex:1; overflow:hidden; background:#000; touch-action:none; user-select:none; -webkit-user-select:none; }
   #screen { position:absolute; left:0; top:0; transform-origin:0 0; image-rendering:auto; pointer-events:none; }
+  #cur { position:absolute; left:0; top:0; pointer-events:none; display:none; }
+  #stage.mouse { cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='26'%3E%3Cpath d='M1 1v19l5-4.6 3.4 7.8 3.4-1.5-3.4-7.6h7z' fill='%23ff8c00' stroke='%23fff' stroke-width='1.4'/%3E%3C/svg%3E") 1 1, default; }
+  #stage.mouse #cur { display:none !important; }
   #pad { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; gap:10px;
          background:repeating-linear-gradient(45deg,#18263a 0 18px,#1b2b42 18px 36px); color:#9fb6d6; font-size:14px; text-align:center; padding:20px; }
   #pad b { color:#fff; font-size:18px; font-weight:600; }
@@ -69,7 +72,8 @@
 
 <div id="app">
   <div id="stage">
-    <img id="screen" alt="">
+    <canvas id="screen" width="1" height="1"></canvas>
+    <svg id="cur" width="20" height="26" viewBox="0 0 20 26"><path d="M1 1v19l5-4.6 3.4 7.8 3.4-1.5-3.4-7.6h7z" fill="#ff8c00" stroke="#fff" stroke-width="1.4"/></svg>
     <div id="pad"><b>Touchpad</b>Look at the screen and slide here.<br>Tap = click &middot; two-finger tap = right-click<br>two-finger slide = scroll &middot; tap, then hold + slide = drag</div>
     <div id="status">Connecting...</div>
   </div>
@@ -92,6 +96,7 @@
     <button class="k" id="bRight">Right-click</button>
     <button class="k" id="bFit">Fit</button>
     <button class="k" id="bScreen">Screen &#8635;</button>
+    <button class="k" id="bOwn">My own browser</button>
   </div>
 </div>
 <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
@@ -102,7 +107,9 @@
 const $ = id => document.getElementById(id);
 const stage = $('stage'), img = $('screen'), pad = $('pad'), statusEl = $('status'), kb = $('kb');
 let ws = null, pin = '', mode = 'live', mods = 0, W = 1920, H = 1080, alive = false, retry = null;
-let zoom = 1, tx = 0, ty = 0, fitW = 0, fitH = 0, fitX = 0, fitY = 0, lastUrl = null;
+let zoom = 1, tx = 0, ty = 0, fitW = 0, fitH = 0, fitX = 0, fitY = 0;
+const g2 = img.getContext('2d', { alpha: false }), cur = $('cur');
+let curAt = [5000, 5000], drawing = Promise.resolve();
 
 /* ---------------- connection ---------------- */
 function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
@@ -114,9 +121,8 @@ function connect() {
   // encrypted: the PIN never goes over the Wi-Fi, it only proves both sides know it (seal.js)
   ws = DuoSeal.connect('p', pin, {
     binary(bytes) {
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
-      img.onload = () => { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url; if (!fitW) layout(); send('f'); };
-      img.src = url;
+      // only the parts of the screen that changed (Feed.cs): size, count, then x y w h length JPEG each
+      drawing = drawing.then(() => patch(bytes)).catch(() => {}).then(() => send('f'));
     },
     text(t) {
       const p = t.split(' ');
@@ -153,14 +159,28 @@ function setMode(m) {
   $('mLive').classList.toggle('on', m === 'live'); $('mPad').classList.toggle('on', m === 'pad');
   img.style.display = m === 'live' ? 'block' : 'none';
   pad.style.display = m === 'pad' ? 'flex' : 'none';
-  send(m === 'live' ? 's 1' : 's 0');
+  cur.style.display = m === 'live' ? 'block' : 'none';
+  send(m === 'live' ? 's 1 1' : 's 0');
 }
 tapBtn($('mLive'), () => setMode('live'));
 tapBtn($('mPad'), () => setMode('pad'));
 
 /* ---------------- live view geometry ---------------- */
+async function patch(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const w = v.getInt32(0, true), h = v.getInt32(4, true), n = v.getUint16(8, true), jobs = [];
+  for (let i = 0, p = 10; i < n; i++) {
+    const x = v.getUint16(p, true), y = v.getUint16(p + 2, true), len = v.getInt32(p + 8, true);
+    jobs.push(createImageBitmap(new Blob([bytes.subarray(p + 12, p + 12 + len)], { type: 'image/jpeg' })).then(b => [b, x, y]));
+    p += 12 + len;
+  }
+  const parts = await Promise.all(jobs);
+  if (img.width !== w || img.height !== h) { img.width = w; img.height = h; fitW = 0; }
+  for (const [b, x, y] of parts) { g2.drawImage(b, x, y); b.close(); }
+  if (!fitW) layout();
+}
 function layout() {
-  const r = stage.getBoundingClientRect(), iw = img.naturalWidth || W, ih = img.naturalHeight || H;
+  const r = stage.getBoundingClientRect(), iw = img.width > 1 ? img.width : W, ih = img.height > 1 ? img.height : H;
   const s = Math.min(r.width / iw, r.height / ih);
   fitW = iw * s; fitH = ih * s; fitX = (r.width - fitW) / 2; fitY = (r.height - fitH) / 2;
   img.style.width = fitW + 'px'; img.style.height = fitH + 'px';
@@ -172,7 +192,10 @@ function apply() {
   tx = Math.min(0, Math.max(fitW - fitW * zoom, tx));
   ty = Math.min(0, Math.max(fitH - fitH * zoom, ty));
   img.style.transform = `translate(${fitX + tx}px,${fitY + ty}px) scale(${zoom})`;
+  cur.style.transform = `translate(${fitX + tx + curAt[0] / 10000 * fitW * zoom}px,${fitY + ty + curAt[1] / 10000 * fitH * zoom}px)`;
 }
+// our cursor is drawn right here, so it moves with the finger and doesn't wait for the picture
+function at(n) { curAt = n; send('a ' + n[0] + ' ' + n[1]); apply(); }
 addEventListener('resize', () => { fitW = 0; layout(); });
 function norm(x, y) {               // stage coords -> 0..10000 inside B's screen
   const nx = (x - fitX - tx) / (fitW * zoom), ny = (y - fitY - ty) / (fitH * zoom);
@@ -190,6 +213,7 @@ function click(btn) { send('b ' + btn + ' 1'); send('b ' + btn + ' 0'); }
 let lastTap = { t: 0, x: 0, y: 0, n: null };
 
 stage.addEventListener('pointerdown', e => {
+  stage.classList.toggle('mouse', e.pointerType === 'mouse' && mode === 'live');
   try { stage.setPointerCapture(e.pointerId); } catch (_) {}
   const p = sp(e); pts.set(e.pointerId, p);
   if (e.pointerType === 'mouse') { mouseDown(e, p); return; }
@@ -198,7 +222,7 @@ stage.addEventListener('pointerdown', e => {
     g = { kind: 'one', start: p, last: p, t0: now, moved: false, long: false, drag: false,
           padDrag: mode === 'pad' && now - lastTap.end < 260 };
     if (g.padDrag) send('b 0 1');
-    if (mode === 'live') g.timer = setTimeout(() => { if (!g.moved) { g.long = true; const n = norm(p.x, p.y); send('a ' + n[0] + ' ' + n[1]); click(1); say('Right-click'); } }, 550);
+    if (mode === 'live') g.timer = setTimeout(() => { if (!g.moved) { g.long = true; const n = norm(p.x, p.y); at(n); click(1); say('Right-click'); } }, 550);
   } else if (pts.size === 2) {
     if (g && g.timer) clearTimeout(g.timer);
     if (g && g.drag) send('b 0 0');
@@ -208,6 +232,7 @@ stage.addEventListener('pointerdown', e => {
   }
 });
 stage.addEventListener('pointermove', e => {
+  stage.classList.toggle('mouse', e.pointerType === 'mouse' && mode === 'live');
   if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse' && mode === 'live') hover(sp(e)); return; }
   const p = sp(e); pts.set(e.pointerId, p);
   if (e.pointerType === 'mouse') { mouseMove(p); return; }
@@ -218,15 +243,15 @@ stage.addEventListener('pointermove', e => {
     if (mode === 'pad') {
       const k = 1.9; send('m ' + Math.round((p.x - g.last.x) * k) + ' ' + Math.round((p.y - g.last.y) * k));
     } else {
-      if (!g.drag) { const n = norm(g.start.x, g.start.y); send('a ' + n[0] + ' ' + n[1]); send('b 0 1'); g.drag = true; }
-      const n = norm(p.x, p.y); send('a ' + n[0] + ' ' + n[1]);
+      if (!g.drag) { const n = norm(g.start.x, g.start.y); at(n); send('b 0 1'); g.drag = true; }
+      const n = norm(p.x, p.y); at(n);
     }
     g.last = p;
   } else if (g.kind === 'two' && pts.size === 2) {
     const [a, b] = [...pts.values()], d = dist(a, b), c = mid(a, b);
     if (!g.how) {
       if (mode === 'live' && Math.abs(d - g.d0) > 22) g.how = 'zoom';
-      else if (dist(c, g.c0) > 12) { g.how = 'scroll'; if (mode === 'live') { const n = norm(c.x, c.y); send('a ' + n[0] + ' ' + n[1]); } }
+      else if (dist(c, g.c0) > 12) { g.how = 'scroll'; if (mode === 'live') { const n = norm(c.x, c.y); at(n); } }
     }
     if (g.how === 'zoom') {
       zoom = Math.max(1, Math.min(6, g.z0 * d / g.d0));
@@ -249,13 +274,13 @@ function endPointer(e) {
   if (g.kind === 'one' && pts.size === 0) {
     clearTimeout(g.timer);
     if (g.padDrag) { send('b 0 0'); lastTap.end = 0; }
-    else if (g.drag) { const n = norm(p.x, p.y); send('a ' + n[0] + ' ' + n[1]); send('b 0 0'); }
+    else if (g.drag) { const n = norm(p.x, p.y); at(n); send('b 0 0'); }
     else if (!g.moved && !g.long) {
       if (mode === 'live') {
         let n = norm(p.x, p.y);
         // second tap of a double-tap lands exactly on the first one
         if (now - lastTap.t < 400 && dist(p, lastTap) < 28 && lastTap.n) n = lastTap.n;
-        send('a ' + n[0] + ' ' + n[1]); click(0);
+        at(n); click(0);
         lastTap = { t: now, x: p.x, y: p.y, n: n, end: now };
       } else { click(0); lastTap = { t: now, x: p.x, y: p.y, n: null, end: now }; }
     }
@@ -271,7 +296,7 @@ stage.addEventListener('contextmenu', e => e.preventDefault());
 
 /* real mouse (Player B on a laptop browser) */
 let mDown = false;
-function hover(p) { if (mode !== 'live') return; const n = norm(p.x, p.y); send('a ' + n[0] + ' ' + n[1]); }
+function hover(p) { if (mode !== 'live') return; const n = norm(p.x, p.y); at(n); }
 function mouseDown(e, p) {
   e.preventDefault(); kbFocusIfDesktop();
   if (mode === 'live') hover(p); else pad.lastM = p;
@@ -331,7 +356,8 @@ function tapBtn(el, fn) {
 document.querySelectorAll('[data-vk]').forEach(b => tapBtn(b, () => sendVk(+b.dataset.vk)));
 document.querySelectorAll('[data-mod]').forEach(b => tapBtn(b, () => { mods ^= +b.dataset.mod; b.classList.toggle('on', !!(mods & +b.dataset.mod)); }));
 tapBtn($('bRight'), () => { click(1); say('Right-click'); });
-tapBtn($('bScreen'), () => { send('n'); zoom = 1; fitW = 0; say('Switched screen'); });
+tapBtn($('bOwn'), () => { send('o'); say('Opening your own browser on Player A\'s PC...'); });
+tapBtn($('bScreen'), () => { send('n'); zoom = 1; fitW = 0; curAt = [5000, 5000]; say('Switched screen'); });
 </script>
 </body>
 </html>

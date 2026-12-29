@@ -37,7 +37,7 @@ namespace DuoSeat
                 catch (System.ComponentModel.Win32Exception) { /* said no to the prompt: run normally */ }
             }
             bool created;
-            using (Mutex m = new Mutex(true, "DuoSeatHostSingleInstance", out created))
+            using (Mutex m = new Mutex(true, "DuoSeatHostSingleInstance" + (Proto.TcpPort == 47800 ? "" : "-" + Proto.TcpPort), out created))
             {
                 // restarting as admin: wait for the old window to close
                 if (!created && Array.IndexOf(Environment.GetCommandLineArgs(), "--elevated") > 0)
@@ -79,6 +79,27 @@ namespace DuoSeat
     {
         public bool Borrow;
         public CursorOverlay() { Size = new Size(46, 50); }
+
+        // B's cursor lives on its own top-priority thread, so a busy PC or a busy DuoSeat window can't hold it back
+        public IntPtr Hwnd;
+        public static CursorOverlay OnOwnThread()
+        {
+            CursorOverlay o = null;
+            ManualResetEvent ready = new ManualResetEvent(false);
+            Thread t = new Thread(delegate ()
+            {
+                o = new CursorOverlay();
+                o.Hwnd = o.Handle;                   // create the window here, on this thread
+                ready.Set();
+                Application.Run();
+            }) { IsBackground = true, Name = "cursor", Priority = ThreadPriority.Highest };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            ready.WaitOne();
+            return o;
+        }
+
+        public void Do(Action a) { try { BeginInvoke(a); } catch { } }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -132,12 +153,13 @@ namespace DuoSeat
         RECT shareArea;
         Tunnel tunnel;
         bool busyExtra;
-        readonly CursorOverlay cursor = new CursorOverlay();
+        readonly CursorOverlay cursor = CursorOverlay.OnOwnThread();
         readonly FrameOverlay frame = new FrameOverlay();
         readonly System.Windows.Forms.Timer uiTimer = new System.Windows.Forms.Timer();
         string pin;
         bool fixedPinUsed;
         volatile Injector active;
+        IntPtr cursorHwnd;
         volatile TcpClient activeClient;
         RECT area;
         TcpListener listener;
@@ -172,7 +194,7 @@ namespace DuoSeat
             cboMode.Items.Add("Shared - no clashing (recommended)");
             cboMode.Items.Add("Borrow - works in every app, A's cursor blinks");
             cboMode.SelectedIndex = 0;
-            cboMode.SelectedIndexChanged += delegate { Injector inj = active; if (inj != null) inj.BorrowMode = cboMode.SelectedIndex == 1; cursor.Borrow = cboMode.SelectedIndex == 1; cursor.Invalidate(); };
+            cboMode.SelectedIndexChanged += delegate { Injector inj = active; if (inj != null) inj.BorrowMode = cboMode.SelectedIndex == 1; bool bor = cboMode.SelectedIndex == 1; cursor.Do(delegate { cursor.Borrow = bor; cursor.Invalidate(); }); };
 
             chkFrame.Text = "Orange frame around B's window";
             chkFrame.Bounds = new Rectangle(14, 186, 210, 24);
@@ -218,9 +240,10 @@ namespace DuoSeat
             lblStatus.Text = "Waiting for Player B...";
             Label tip = new Label
             {
-                Text = "Tip: fewest surprises when A and B use different apps (say A on Chrome, B on Edge).",
-                Bounds = new Rectangle(14, 384, 412, 40), ForeColor = Color.DimGray
+                Text = "Both in the browser? Click here to give Player B a separate one. Then you both type at full speed.",
+                Bounds = new Rectangle(14, 384, 412, 40), ForeColor = Color.FromArgb(0, 90, 170), Cursor = Cursors.Hand
             };
+            tip.Click += delegate { OpenBrowser(); };
 
             Controls.AddRange(new Control[] { l1, lblAddr, l2, lblPin, btnPin, l3, cboScreen, l4, cboMode, chkFrame, chkClip, btnVirtual, btnNet, btnAdmin, btnShare, cboShare, lnkShare, lnkNet, lblStatus, tip });
             Aero.Dress(this, "Player A", "Your cursor stays yours. Player B gets the orange one.", 0);
@@ -245,7 +268,9 @@ namespace DuoSeat
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            cursor.Show(); cursor.Hide();
+            // never wait for the cursor's thread here: if the screens change right now, it is waiting for us
+            cursorHwnd = cursor.Hwnd;
+            cursor.Do(delegate { cursor.Show(); cursor.Hide(); });
             frame.Show(); frame.Hide();
             StartServer();
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--share") > 0) ShareClicked();
@@ -375,7 +400,7 @@ namespace DuoSeat
                 ApplyArea();
                 if (keep != null && !found)
                     lblStatus.Text = cboScreen.Items.Count == 1
-                        ? "Extra screen unplugged. Player B now shares the laptop screen (best with the browser Live view)."
+                        ? "Extra screen unplugged. Player B now shares the laptop screen (open Live view to see it)."
                         : "Screens changed. Player B is now on: " + cboScreen.SelectedItem;
             });
         }
@@ -423,6 +448,7 @@ namespace DuoSeat
         void LoadMonitors()
         {
             List<MonitorItem> mons = new List<MonitorItem>();
+            List<KeyValuePair<string, int>> small = new List<KeyValuePair<string, int>>();
             int idx = 0;
             W.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr h, IntPtr dc, ref RECT r, IntPtr d)
             {
@@ -432,6 +458,7 @@ namespace DuoSeat
                 idx++;
                 bool primary = (mi.dwFlags & 1) != 0;
                 bool virt = VirtualScreen.IsVirtual(mi.szDevice);
+                if (virt) small.Add(new KeyValuePair<string, int>(mi.szDevice, mi.rcMonitor.Width));
                 mons.Add(new MonitorItem
                 {
                     Name = "Screen " + idx + (virt ? " - virtual (B's own)" : primary ? " - laptop" : " - extra monitor") + " (" + mi.rcMonitor.Width + "x" + mi.rcMonitor.Height + ")",
@@ -439,6 +466,8 @@ namespace DuoSeat
                 });
                 return true;
             }, IntPtr.Zero);
+            // Windows then says the screens changed, and this runs again with the new size
+            foreach (KeyValuePair<string, int> v in small) { KeyValuePair<string, int> d = v; ThreadPool.QueueUserWorkItem(delegate { try { VirtualScreen.FullHd(d.Key, d.Value); } catch { } }); }
             hasVirtual = mons.Exists(delegate (MonitorItem m) { return m.Virtual; });
             btnVirtual.Text = hasVirtual ? "Remove virtual screen" : "Virtual screen for B";
             RECT all = new RECT
@@ -542,6 +571,21 @@ namespace DuoSeat
             if (inj != null) inj.SetArea(area);
         }
 
+        // from A's window, B's app or B's phone
+        public void OpenBrowser()
+        {
+            Status("Opening a separate browser for Player B...");
+            RECT to = area;
+            Thread t = new Thread(delegate ()
+            {
+                string err;
+                try { err = BrowserForB.Open(to); } catch (Exception ex) { err = "Browser for B: " + ex.Message; }
+                Status(err ?? "Player B has their own browser now. Both of you can type at full speed.");
+            }) { IsBackground = true };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+        }
+
         void UpdateFrame()
         {
             Injector inj = active;
@@ -555,7 +599,7 @@ namespace DuoSeat
             }
             if (!frame.Visible) frame.Show();
             W.SetWindowPos(frame.Handle, W.HWND_TOPMOST, r.Left, r.Top, r.Width, r.Height, W.SWP_NOACTIVATE);
-            W.SetWindowPos(cursor.Handle, W.HWND_TOPMOST, 0, 0, 0, 0, W.SWP_NOMOVE | W.SWP_NOSIZE | W.SWP_NOACTIVATE);
+            W.SetWindowPos(cursorHwnd, W.HWND_TOPMOST, 0, 0, 0, 0, W.SWP_NOMOVE | W.SWP_NOSIZE | W.SWP_NOACTIVATE | W.SWP_ASYNCWINDOWPOS);
         }
 
         void Status(string s) { if (IsHandleCreated) BeginInvoke((Action)delegate { lblStatus.Text = s; }); }
@@ -646,10 +690,9 @@ namespace DuoSeat
         // Called on the connection's own thread; that thread then feeds the injector.
         public Injector StartInjector(string name, string who)
         {
-            // the injecting thread needs its own message queue (for AttachThreadInput)
-            System.Windows.Forms.Message m; W.PeekMessage(out m, IntPtr.Zero, 0, 0, 0);
+            Thread.CurrentThread.Priority = ThreadPriority.Highest;   // this thread moves B's cursor
             Injector inj = new Injector(area);
-            inj.CursorHwnd = cursor.Handle;
+            inj.CursorHwnd = cursorHwnd;
             inj.BorrowMode = (bool)Invoke((Func<bool>)delegate { return cboMode.SelectedIndex == 1; });
             inj.ClipSwap = (bool)Invoke((Func<bool>)delegate { return chkClip.Checked; }) ? clipSwap : null;
             inj.ModeChanged = delegate
@@ -662,7 +705,7 @@ namespace DuoSeat
                 });
             };
             active = inj;
-            BeginInvoke((Action)delegate { cursor.Borrow = inj.BorrowMode; cursor.Show(); cursor.Invalidate(); });
+            cursor.Do(delegate { cursor.Borrow = inj.BorrowMode; cursor.Show(); cursor.Invalidate(); });
             inj.CenterCursor();
             Status("Player B connected: " + name + " (" + who + ")");
             return inj;
@@ -670,9 +713,9 @@ namespace DuoSeat
 
         public void EndSession(Injector inj)
         {
-            if (inj != null) { try { inj.ReleaseAll(); } catch { } }
+            if (inj != null) { inj.CursorHwnd = IntPtr.Zero; inj.Stop(); }
             lock (sessionLock) { active = null; activeClient = null; }
-            if (IsHandleCreated) BeginInvoke((Action)delegate { cursor.Hide(); frame.Hide(); });
+            if (IsHandleCreated) { cursor.Do(delegate { cursor.Hide(); }); BeginInvoke((Action)delegate { frame.Hide(); }); }
             Status("Player B disconnected. Waiting for Player B...");
         }
 
@@ -730,6 +773,7 @@ namespace DuoSeat
             Injector inj = null;
             object wlock = new object();
             bool alive = true, streaming = false;
+            Action stopFeed = null;
             AutoResetEvent ack = new AutoResetEvent(false);
             Action<byte, byte[]> send = delegate (byte kind, byte[] data)
             {
@@ -758,11 +802,21 @@ namespace DuoSeat
                 Thread streamer = new Thread(delegate ()
                 {
                     DateTime last = DateTime.MinValue;
+                    int[] widths = { 960, 1280, 1600, 1920 }; long[] quals = { 45, 55, 62, 70 };
+                    int level = 2; double trip = 0;      // sent -> shown by B, in ms, smoothed
+                    System.Diagnostics.Stopwatch sw = new System.Diagnostics.Stopwatch();
                     try
                     {
                         while (alive)
                         {
-                            ack.WaitOne(1000);
+                            bool shown = ack.WaitOne(1000);
+                            if (shown && sw.IsRunning)
+                            {
+                                trip = trip == 0 ? sw.ElapsedMilliseconds : trip * 0.7 + sw.ElapsedMilliseconds * 0.3;
+                                sw.Reset();
+                                if (trip > 70 && level > 0) { level--; trip = 0; }
+                                else if (trip > 0 && trip < 25 && level < 3) { level++; trip = 0; }
+                            }
                             if (!alive) break;
                             if (!streaming) continue;
                             RECT ar = injRef.Area;
@@ -775,13 +829,18 @@ namespace DuoSeat
                             double wait = 30 - (DateTime.UtcNow - last).TotalMilliseconds;   // up to ~30 fps on a LAN
                             if (wait > 0) Thread.Sleep((int)wait);
                             last = DateTime.UtcNow;
-                            byte[] jpg = WebPlayer.Frame(injRef, 1920, 70L);
-                            if (jpg != null) send(Proto.MsgFrame, jpg); else ack.Set();
+                            byte[] jpg = WebPlayer.Frame(injRef, widths[level], quals[level]);
+                            if (jpg != null) { sw.Restart(); send(Proto.MsgFrame, jpg); } else ack.Set();
                         }
                     }
                     catch { alive = false; }
-                }) { IsBackground = true, Name = "app-stream" };
+                }) { IsBackground = true, Name = "app-stream", Priority = ThreadPriority.Lowest };
                 streamer.Start();
+
+                Feed feed = new Feed(inj, delegate (byte[] m) { send(Proto.MsgPatch, m); });
+                stopFeed = feed.Stop;
+                feed.Start();
+                bool patches = false;
 
                 byte[] buf = new byte[Proto.PacketSize];
                 while (Proto.ReadExact(s, buf))
@@ -789,15 +848,23 @@ namespace DuoSeat
                     int a = BitConverter.ToInt32(buf, 1), b = BitConverter.ToInt32(buf, 5), cc = BitConverter.ToInt32(buf, 9);
                     switch (buf[0])
                     {
-                        case Proto.Stream: streaming = a == 1; lastArea = new RECT(); ack.Set(); break;
-                        case Proto.Ack: ack.Set(); break;
-                        case Proto.Ping: if (a != 0) send(Proto.MsgPong, BitConverter.GetBytes(a)); break;
+                        case Proto.Stream:
+                            patches = cc == 1;
+                            feed.Set(a == 1 && patches, b == 1);
+                            streaming = a == 1 && !patches; lastArea = new RECT(); ack.Set();   // whole pictures, for a 1.4 app
+                            break;
+                        case Proto.Browser: OpenBrowser(); break;
+                        case Proto.Ack: if (patches) feed.Acked(); else ack.Set(); break;
+                        case Proto.Ping:
+                            // not on this thread: it would wait behind a picture that is still going out, and B's mouse with it
+                            if (a != 0) ThreadPool.QueueUserWorkItem(delegate { try { send(Proto.MsgPong, BitConverter.GetBytes(a)); } catch { } });
+                            break;
                         default: inj.Handle(buf[0], a, b, cc); break;
                     }
                 }
             }
             catch (Exception) { }
-            finally { alive = false; ack.Set(); EndSession(inj); }
+            finally { alive = false; ack.Set(); if (stopFeed != null) stopFeed(); EndSession(inj); }
         }
     }
 }

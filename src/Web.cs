@@ -102,10 +102,11 @@ namespace DuoSeat
         // ------------------------------------------------------------------ websocket session
         class Conn
         {
+            public Feed Feed;
             public NetworkStream S;
             public Box Box;          // set once the PIN/code handshake is done: then every message is sealed
             public readonly object WriteLock = new object();
-            public volatile bool Alive = true, Streaming;
+            public volatile bool Alive = true;
             public readonly AutoResetEvent Ack = new AutoResetEvent(false);
 
             public void Send(byte opcode, byte[] data)
@@ -240,8 +241,8 @@ namespace DuoSeat
                 conn.Text("ok " + a.Width + " " + a.Height);
 
                 Injector injRef = inj;
-                Thread streamer = new Thread(delegate () { Stream(conn, injRef); }) { IsBackground = true, Name = "stream" };
-                streamer.Start();
+                conn.Feed = new Feed(injRef, delegate (byte[] m) { conn.Send(2, m); });
+                conn.Feed.Start();
 
                 while (ReadMsg(conn, s, out op, out data))
                 {
@@ -255,6 +256,7 @@ namespace DuoSeat
             finally
             {
                 conn.Alive = false; conn.Ack.Set();
+                if (conn.Feed != null) conn.Feed.Stop();
                 if (began) host.EndSession(inj);
             }
         }
@@ -273,8 +275,9 @@ namespace DuoSeat
                 case "k": inj.Tap(a, b); break;                         // vk, mods
                 case "x": inj.Handle(Proto.Mode, 0, 0, 0); conn.Text("mode " + (inj.BorrowMode ? 1 : 0)); break;
                 case "z": inj.Handle(Proto.Center, 0, 0, 0); break;
-                case "s": conn.Streaming = a == 1; conn.Ack.Set(); break;
-                case "f": conn.Ack.Set(); break;
+                case "s": conn.Feed.Set(a == 1, b == 1); break;                 // b = 1: the page shows its own cursor
+                case "f": conn.Feed.Acked(); break;
+                case "o": host.OpenBrowser(); break;
                 case "n":
                     {
                         RECT r = host.SwitchScreen();
@@ -287,31 +290,6 @@ namespace DuoSeat
         static int ToInt(string s) { int v; int.TryParse(s, out v); return v; }
 
         // ------------------------------------------------------------------ live view
-        static void Stream(Conn conn, Injector inj)
-        {
-            ImageCodecInfo jpeg = null;
-            foreach (ImageCodecInfo ci in ImageCodecInfo.GetImageEncoders()) if (ci.MimeType == "image/jpeg") jpeg = ci;
-            EncoderParameters ep = new EncoderParameters(1);
-            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 55L);
-            DateTime last = DateTime.MinValue;
-            try
-            {
-                while (conn.Alive)
-                {
-                    conn.Ack.WaitOne(1000);
-                    if (!conn.Alive) break;
-                    if (!conn.Streaming) continue;
-                    double wait = 70 - (DateTime.UtcNow - last).TotalMilliseconds;   // at most ~14 fps
-                    if (wait > 0) Thread.Sleep((int)wait);
-                    last = DateTime.UtcNow;
-                    byte[] jpg = Capture(inj, jpeg, ep);
-                    if (jpg != null) conn.Send(2, jpg);
-                    else conn.Ack.Set();
-                }
-            }
-            catch { conn.Alive = false; }
-        }
-
         static ImageCodecInfo jpegCodec;
 
         // One JPEG of B's screen with both cursors drawn on it (used by the browser and the app viewer).
@@ -436,14 +414,7 @@ namespace DuoSeat
                 {
                     g.InterpolationMode = InterpolationMode.Bilinear;
                     g.DrawImage(full, 0, 0, w, h);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    // both cursors, so A and B can see what the other one is pointing at
-                    POINT pa; W.GetCursorPos(out pa);
-                    if (pa.X >= a.Left && pa.X < a.Right && pa.Y >= a.Top && pa.Y < a.Bottom)
-                        Arrow(g, (float)((pa.X - a.Left) * scale), (float)((pa.Y - a.Top) * scale), Color.FromArgb(0, 120, 215), "A");
-                    if (inj != null && inj.BX >= a.Left && inj.BX < a.Right && inj.BY >= a.Top && inj.BY < a.Bottom)
-                        Arrow(g, (float)((inj.BX - a.Left) * scale), (float)((inj.BY - a.Top) * scale),
-                            inj.BorrowMode ? Color.FromArgb(230, 40, 40) : Color.FromArgb(255, 140, 0), "B");
+                    Cursors(g, a, inj, true, scale);
                 }
                 using (MemoryStream m = new MemoryStream())
                 {
@@ -453,7 +424,19 @@ namespace DuoSeat
             }
         }
 
-        static void Arrow(Graphics g, float x, float y, Color c, string tag)
+        // both cursors, so A and B can see what the other one is pointing at
+        public static void Cursors(Graphics g, RECT a, Injector inj, bool drawB, double scale = 1)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            POINT pa; W.GetCursorPos(out pa);
+            if (pa.X >= a.Left && pa.X < a.Right && pa.Y >= a.Top && pa.Y < a.Bottom)
+                Arrow(g, (float)((pa.X - a.Left) * scale), (float)((pa.Y - a.Top) * scale), Color.FromArgb(0, 120, 215), "A");
+            if (drawB && inj != null && inj.BX >= a.Left && inj.BX < a.Right && inj.BY >= a.Top && inj.BY < a.Bottom)
+                Arrow(g, (float)((inj.BX - a.Left) * scale), (float)((inj.BY - a.Top) * scale),
+                    inj.BorrowMode ? Color.FromArgb(230, 40, 40) : Color.FromArgb(255, 140, 0), "B");
+        }
+
+        public static void Arrow(Graphics g, float x, float y, Color c, string tag)
         {
             float k = 1.15f;
             PointF[] p = {

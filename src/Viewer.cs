@@ -26,6 +26,8 @@ namespace DuoSeat
             if (Aero.AppIcon != null) Icon = Aero.AppIcon;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             KeyPreview = true;
+            Cursor = OrangeCursor();
+            WindowState = FormWindowState.Maximized;
         }
 
         // called on the network thread
@@ -56,6 +58,71 @@ namespace DuoSeat
             catch { }
         }
 
+        // Only the parts that changed (Feed.cs). Decoded here on the network thread, painted on the window's.
+        public void PushPatch(byte[] m)
+        {
+            int w = BitConverter.ToInt32(m, 0), h = BitConverter.ToInt32(m, 4), n = BitConverter.ToUInt16(m, 8), p = 10;
+            if (w < 1 || h < 1 || w > 16384 || h > 16384) return;
+            Rectangle[] at = new Rectangle[n]; Bitmap[] parts = new Bitmap[n];
+            for (int i = 0; i < n; i++)
+            {
+                at[i] = new Rectangle(BitConverter.ToUInt16(m, p), BitConverter.ToUInt16(m, p + 2), BitConverter.ToUInt16(m, p + 4), BitConverter.ToUInt16(m, p + 6));
+                int len = BitConverter.ToInt32(m, p + 8);
+                try { parts[i] = new Bitmap(new MemoryStream(m, p + 12, len)); } catch { }
+                p += 12 + len;
+            }
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    if (frame == null || frame.Width != w || frame.Height != h)
+                    {
+                        if (frame != null) frame.Dispose();
+                        frame = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                        Invalidate();
+                    }
+                    Rectangle f = Fit(); double s = (double)f.Width / w;
+                    using (Graphics g = Graphics.FromImage(frame))
+                    {
+                        g.CompositingMode = CompositingMode.SourceCopy;
+                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (parts[i] == null) continue;
+                            g.DrawImage(parts[i], at[i], 0, 0, at[i].Width, at[i].Height, GraphicsUnit.Pixel);
+                            parts[i].Dispose();
+                            Invalidate(new Rectangle(f.X + (int)(at[i].X * s) - 2, f.Y + (int)(at[i].Y * s) - 2, (int)(at[i].Width * s) + 5, (int)(at[i].Height * s) + 5));
+                        }
+                    }
+                    Update();                       // on screen first, then ask for more
+                    owner.Send(Proto.Ack, 0, 0, 0);
+                });
+            }
+            catch { }
+        }
+
+        // B's cursor is this laptop's real cursor, painted orange: it can't lag
+        static Cursor orange;
+        static Cursor OrangeCursor()
+        {
+            if (orange != null) return orange;
+            using (Bitmap b = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(b)) WebPlayer.Arrow(g, 1, 1, Color.FromArgb(255, 140, 0), "B");
+                IntPtr icon = b.GetHicon();
+                ICONINFO ii; GetIconInfo(icon, out ii);
+                ii.fIcon = false; ii.x = 1; ii.y = 1;
+                orange = new Cursor(CreateIconIndirect(ref ii));
+            }
+            return orange;
+        }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct ICONINFO { public bool fIcon; public int x, y; public IntPtr mask, color; }
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr h, out ICONINFO i);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr CreateIconIndirect(ref ICONINFO i);
+
         Rectangle Fit()
         {
             Rectangle c = ClientRectangle;
@@ -74,8 +141,11 @@ namespace DuoSeat
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
-            e.Graphics.InterpolationMode = InterpolationMode.Bilinear;
-            e.Graphics.DrawImage(frame, Fit());
+            Rectangle fit = Fit();
+            e.Graphics.CompositingMode = CompositingMode.SourceCopy;
+            e.Graphics.InterpolationMode = fit.Width == frame.Width ? InterpolationMode.NearestNeighbor : InterpolationMode.Bilinear;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            e.Graphics.DrawImage(frame, fit);
         }
 
         bool ToNorm(Point p, out int nx, out int ny)

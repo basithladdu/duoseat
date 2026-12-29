@@ -2,7 +2,7 @@
 
 <h1 align="center">DuoSeat</h1>
 <p align="center"><b>Two people. One Windows PC. Zero cursor fights.</b></p>
-<p align="center"><a href="https://github.com/basithladdu/duoseat/releases/latest/download/DuoSeat.exe"><b>⬇ Download DuoSeat.exe</b></a> &nbsp;·&nbsp; ~130 KB · Windows 10/11 · nothing to install &nbsp;·&nbsp; <a href="https://duoseat.wedevit.in">duoseat.wedevit.in</a></p>
+<p align="center"><a href="https://github.com/basithladdu/duoseat/releases/latest/download/DuoSeat.exe"><b>⬇ Download DuoSeat.exe</b></a> &nbsp;·&nbsp; ~190 KB · Windows 10/11 · nothing to install &nbsp;·&nbsp; <a href="https://duoseat.wedevit.in">duoseat.wedevit.in</a></p>
 
 <p align="center"><img src="docs/demo.gif" width="760" alt="Napkin drawing: you type in your window with the blue cursor while your friend types in his window on the monitor with the orange cursor, at the same time"></p>
 
@@ -28,8 +28,9 @@ DuoSeat gives him **his own cursor and his own keyboard on your PC**. You both w
 
 ## The extras (all on Player A's window)
 
-- **Live view** (Player B's app): A's screen in a window on B's laptop. Mouse over it = your orange cursor over there. Keys go there while it's in front, even Alt+Tab. Up to ~30 fps on Wi-Fi. **No TV?** Then B is on the same screen A is using, and Live view opens by itself: A works on the laptop, B watches and controls the same screen from his own laptop, each with their own cursor.
-- **Virtual screen for B**: no TV? DuoSeat adds a real extra screen with no cable, using the open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT, official release, SHA-256 checked, one Windows permission prompt). B works on it through Live view. Same button removes it.
+- **Live view** (Player B's app): A's screen in a window on B's laptop. Mouse over it = your orange cursor over there. Keys go there while it's in front, even Alt+Tab. Full resolution; only the parts of the screen that changed are sent, and your own cursor is drawn on your laptop, so it never waits for the picture. **No TV?** Then B is on the same screen A is using, and Live view opens by itself: A works on the laptop, B watches and controls the same screen from his own laptop, each with their own cursor.
+- **Virtual screen for B**: no TV? DuoSeat adds a real extra screen with no cable, using the open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT, official release, SHA-256 checked, one Windows permission prompt). B works on it through Live view. Same button removes it. It starts at 1920x1080.
+- **My own browser** (button in Player B's app and on the phone page): opens a separate Chrome, Edge or Brave for B on A's PC, with its own sign-ins. Two windows of one browser share a single keyboard focus, so this is the fastest way for both of you to type in a browser.
 - **Internet link**: B is in another city? One click opens a private `https://….trycloudflare.com` link through Cloudflare's free tunnel (their signed, official `cloudflared`). The PIN turns 8 digits, and 5 wrong guesses lock the door for a minute.
 - **Share screen**: anyone can *watch*, nobody can touch. One click gives you a private link (`http://192.168.0.106:47800/watch#…`, or the https one when the internet link is open). Up to 25 people watch live in any browser, both cursors drawn in. They don't take B's seat, and **Stop sharing** kicks everyone out. Pick what they see: your screen, the TV, all screens, or whatever B is looking at.
 - **Admin by default**: Player A starts as admin (one Windows prompt), so B can use admin windows too: Task Manager, installers, admin terminals. Click **Admin: on** to skip it next time.
@@ -77,7 +78,7 @@ Windows has exactly **one** cursor and **one** keyboard focus. So we don't fight
 - ✅ **Phone gestures** (tested with simulated touch): tap, long-press right-click then picking from that menu, two-finger scroll, pinch zoom, Ctrl button + key, autocorrect rewriting a word, Pad slide + tap. A's cursor and active window stayed put the whole time. Not yet run on a physical phone; found a quirk? Open an issue.
 - ✅ **No more twitch on Start / taskbar buttons:** B clicked Start on the TV's taskbar, Start opened there, and A's cursor didn't move once in 300 checks.
 - 🟡 **Borrow blink, what's left:** right-clicking the taskbar, dragging inside Store apps and typing into their text boxes still borrow your cursor for a few ms.
-- 🟡 **Same app for both** (you're both in Chrome): typing is fine; B's shortcuts borrow your keyboard state for about 40 ms. Different apps is the smoothest.
+- 🟡 **Same app for both** (two windows of one Chrome or Edge): both can type and nothing lands in the wrong window (tested: 293 of A's keys, 0 lost, B's text exact). B's letters go over in small bursts, up to about a quarter of a second apart. Different apps, or **My own browser**, has no such wait.
 - ✅ **Two real laptops:** B on his own laptop over home Wi-Fi, cursor on A's TV, typing while A typed.
 - ✅ **Also tested:** app Live view (click + type through it), internet link (page + live picture through Cloudflare, ~180 ms to first frame), own clipboard (A's stays A's).
 - ✅ **Share screen:** 3 browsers watching at ~11 fps each while Player B worked from a 4th, a wrong link turned away, Stop sharing dropped everyone.
@@ -104,6 +105,7 @@ That gives you `dist\DuoSeat.exe`.
 | `src/Injector.cs` | the magic: turns B's input into a second cursor and keyboard |
 | `src/Client.cs` | Player B: hooks, capture, auto-reconnect |
 | `src/Web.cs` + `web/index.html` | Player B in a browser: tiny HTTP + WebSocket server, JPEG live view |
+| `src/Feed.cs` | the live picture (changed parts only) and B's own browser |
 | `src/Viewer.cs` | Player B's Live view window |
 | `src/Secure.cs` + `web/seal.js` | encryption: SPAKE2 PIN handshake, ChaCha20 + HMAC records |
 | `src/SmartClick.cs` | presses taskbar/Start/Store-app buttons through accessibility, no cursor twitch |

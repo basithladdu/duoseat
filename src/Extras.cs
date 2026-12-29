@@ -106,6 +106,36 @@ namespace DuoSeat
                 || a.IndexOf("Parsec Virtual", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+            public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public int r1, r2, r3, r4, r5, r6, r7, r8;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string dev, int n, ref DEVMODE m);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string dev, ref DEVMODE m, IntPtr h, uint flags, IntPtr p);
+        static readonly HashSet<string> sized = new HashSet<string>();
+
+        // Windows starts a new virtual screen at the driver's first size, 800x600. Make it Full HD, once per run
+        // (after that the size is yours to change in Windows' display settings).
+        public static void FullHd(string device, int width)
+        {
+            if (width >= 1280 || !IsVirtual(device) || !sized.Add(device)) return;
+            DEVMODE best = new DEVMODE(), m = new DEVMODE(); bool found = false;
+            m.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+            for (int i = 0; EnumDisplaySettings(device, i, ref m); i++)
+                if (m.dmPelsWidth == 1920 && m.dmPelsHeight == 1080 && m.dmDisplayFrequency <= 60 && (!found || m.dmDisplayFrequency > best.dmDisplayFrequency)) { best = m; found = true; }
+            if (!found) return;
+            best.dmFields = 0x80000 | 0x100000 | 0x400000;      // width, height, refresh rate
+            ChangeDisplaySettingsEx(device, ref best, IntPtr.Zero, 1, IntPtr.Zero);
+        }
+
         static string Dir { get { return Path.Combine(Folders.Data, "vdd"); } }
 
         // the release calls its x64 build "x86"; ARM laptops (Snapdragon) need the ARM64 one
@@ -323,6 +353,55 @@ namespace DuoSeat
                 else System.Windows.Forms.Clipboard.SetDataObject(snapshot, true, 10, 50);
             }
             catch { }
+        }
+    }
+
+    // What B's app still has to send. Mouse moves that are waiting are added together into one, so a slow
+    // moment on the Wi-Fi never leaves a queue of old moves for the cursor to replay. Everything that is
+    // waiting goes out as one packet; clicks and keys keep their order.
+    class Outbox
+    {
+        readonly List<int[]> q = new List<int[]>();
+        bool closed;
+
+        public void Add(byte type, int a, int b, int c)
+        {
+            lock (q)
+            {
+                if (closed) return;
+                int[] last = q.Count > 0 ? q[q.Count - 1] : null;
+                if (last != null && type == Proto.Move && last[0] == type) { last[1] += a; last[2] += b; }
+                else if (last != null && type == Proto.MoveAbs && last[0] == type) { last[1] = a; last[2] = b; }
+                else q.Add(new[] { type, a, b, c });
+                System.Threading.Monitor.Pulse(q);
+            }
+        }
+
+        public void Close() { lock (q) { closed = true; System.Threading.Monitor.PulseAll(q); } }
+
+        // waits for something to send; null = closed
+        public byte[] Take()
+        {
+            lock (q)
+            {
+                while (q.Count == 0 && !closed) System.Threading.Monitor.Wait(q);
+                if (q.Count == 0) return null;
+                byte[] all = new byte[q.Count * Proto.PacketSize];
+                for (int i = 0; i < q.Count; i++) Proto.Pack((byte)q[i][0], q[i][1], q[i][2], q[i][3]).CopyTo(all, i * Proto.PacketSize);
+                q.Clear();
+                return all;
+            }
+        }
+    }
+
+    // A PC at 100% must not make the cursor wait: a bit above normal apps, and 1 ms sleeps instead of 15 ms.
+    static class Fast
+    {
+        [System.Runtime.InteropServices.DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+        public static void Go()
+        {
+            try { timeBeginPeriod(1); } catch { }
+            try { System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal; } catch { }
         }
     }
 

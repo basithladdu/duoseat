@@ -73,6 +73,7 @@ namespace DuoSeat
         readonly TextBox txtHost = new TextBox(), txtPin = new TextBox();
         readonly Button btnConnect = new Button(), btnFind = new Button(), btnCapture = new Button(), btnLive = new Button();
         readonly Label lblStatus = new Label(), lblLag = new Label();
+        readonly Button btnBrowser = new Button();
         ViewerForm viewer;
         volatile IntPtr viewerHandle;
         readonly CaptureCurtain curtain = new CaptureCurtain();
@@ -82,7 +83,7 @@ namespace DuoSeat
 
         TcpClient tcp;
         Stream stream;
-        BlockingCollection<byte[]> outQ;
+        Outbox outQ;
         volatile bool connected;
         volatile bool capturing;
         POINT center;
@@ -100,7 +101,7 @@ namespace DuoSeat
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(420, 250);
+            ClientSize = new Size(420, 288);
 
             Label l1 = new Label { Text = "Player A's address:", Bounds = new Rectangle(14, 12, 130, 24), TextAlign = ContentAlignment.MiddleLeft };
             txtHost.Bounds = new Rectangle(146, 12, 170, 24);
@@ -128,12 +129,15 @@ namespace DuoSeat
             lblStatus.Bounds = new Rectangle(14, 124, 392, 40);
             lblStatus.Text = "Both laptops must be on the same Wi-Fi / network.";
             lblLag.Bounds = new Rectangle(306, 60, 100, 18); lblLag.TextAlign = ContentAlignment.MiddleRight; lblLag.ForeColor = Color.DimGray;
+            btnBrowser.Text = "My own browser on A's PC (both type at full speed)"; btnBrowser.Bounds = new Rectangle(14, 246, 392, 30);
+            btnBrowser.Enabled = false;
+            btnBrowser.Click += delegate { Send(Proto.Browser, 0, 0, 0); Status("Opening your own browser on Player A's PC..."); };
             Label help = new Label
             {
                 Text = "Take control: look at A's TV, your mouse + keys drive the orange cursor.\nLive view: see A's screen (or the virtual one) right here.\nCtrl+Alt+X take over / come back   Ctrl+Alt+M click mode\nCtrl+Alt+C cursor to the middle",
                 Bounds = new Rectangle(14, 166, 392, 70), ForeColor = Color.DimGray
             };
-            Controls.AddRange(new Control[] { l1, txtHost, btnFind, l2, txtPin, lblLag, btnConnect, btnCapture, btnLive, lblStatus, help });
+            Controls.AddRange(new Control[] { l1, txtHost, btnFind, l2, txtPin, lblLag, btnConnect, btnCapture, btnLive, btnBrowser, lblStatus, help });
             Aero.Dress(this, "Player B", "Your mouse and keyboard, on Player A's screen.", 0);
 
             retryTimer.Interval = 3000;
@@ -307,14 +311,15 @@ namespace DuoSeat
             tcp = c; stream = s; connected = true; connecting = false;
             retrying = false; retryTimer.Stop();
             try { File.WriteAllLines(SettingsPath(), new[] { host }); } catch { }
-            outQ = new BlockingCollection<byte[]>();
-            BlockingCollection<byte[]> q = outQ;
+            outQ = new Outbox();
+            Outbox q = outQ;
             Thread sender = new Thread(delegate ()
             {
-                try { foreach (byte[] p in q.GetConsumingEnumerable()) s.Write(p, 0, p.Length); }
+                try { byte[] p; while ((p = q.Take()) != null) { s.Write(p, 0, p.Length); Thread.Sleep(3); } }
                 catch { }
                 if (connected) BeginInvoke((Action)delegate { LostConnection(); });
             }) { IsBackground = true };
+            sender.Priority = ThreadPriority.Highest;
             sender.Start();
             Thread reader = new Thread(delegate ()
             {
@@ -332,6 +337,11 @@ namespace DuoSeat
                         {
                             ViewerForm v = viewer;
                             if (v != null) v.PushFrame(data); else Send(Proto.Stream, 0, 0, 0);
+                        }
+                        else if (head[0] == Proto.MsgPatch)
+                        {
+                            ViewerForm v = viewer;
+                            if (v != null) v.PushPatch(data); else Send(Proto.Stream, 0, 0, 1);
                         }
                         else if (head[0] == Proto.MsgHint && len >= 1 && data[0] == 1)
                         {
@@ -360,8 +370,8 @@ namespace DuoSeat
             pingTimer.Start();
 
             btnConnect.Text = "Disconnect"; btnConnect.Enabled = true;
-            btnCapture.Enabled = true; btnLive.Enabled = true;
-            if (viewer != null) Send(Proto.Stream, 1, 0, 0);   // reconnected with the viewer open
+            btnCapture.Enabled = true; btnLive.Enabled = true; btnBrowser.Enabled = true;
+            if (viewer != null) StreamOn();   // reconnected with the viewer open
             else if (autoLive) { autoLive = false; OpenViewer(); }
             txtHost.Enabled = txtPin.Enabled = btnFind.Enabled = false;
             Status("Connected to " + name + ". Press Ctrl+Alt+X (or the button) to take control.");
@@ -375,7 +385,7 @@ namespace DuoSeat
             pingTimer.Stop();
             if (mouseHook != IntPtr.Zero) { W.UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
             if (keyHook != IntPtr.Zero) { W.UnhookWindowsHookEx(keyHook); keyHook = IntPtr.Zero; }
-            if (outQ != null) { try { outQ.CompleteAdding(); } catch { } }
+            if (outQ != null) { outQ.Close(); }
             Thread.Sleep(was ? 50 : 0);
             try { if (tcp != null) tcp.Close(); } catch { }
             tcp = null; stream = null;
@@ -388,7 +398,7 @@ namespace DuoSeat
         void ResetButtons()
         {
             btnConnect.Text = "Connect"; btnConnect.Enabled = true;
-            btnCapture.Enabled = false; btnLive.Enabled = false;
+            btnCapture.Enabled = false; btnLive.Enabled = false; btnBrowser.Enabled = false;
             lblLag.Text = "";
             txtHost.Enabled = txtPin.Enabled = btnFind.Enabled = true;
         }
@@ -416,8 +426,11 @@ namespace DuoSeat
             };
             viewer.Show();
             viewerHandle = viewer.Handle;
-            Send(Proto.Stream, 1, 0, 0);
+            StreamOn();
         }
+
+        // changed parts only; our own cursor is drawn here, except while "Take control" has hidden it
+        void StreamOn() { Send(Proto.Stream, 1, capturing ? 0 : 1, 1); }
 
         public bool Capturing { get { return capturing; } }
 
@@ -429,9 +442,8 @@ namespace DuoSeat
 
         internal void Send(byte type, int a, int b, int c)
         {
-            BlockingCollection<byte[]> q = outQ;
-            if (!connected || q == null || q.IsAddingCompleted) return;
-            try { q.Add(Proto.Pack(type, a, b, c)); } catch { }
+            Outbox q = outQ;
+            if (connected && q != null) q.Add(type, a, b, c);
         }
 
         // ------------------------------------------------------------------ capture on/off
@@ -448,11 +460,13 @@ namespace DuoSeat
                 curtain.Show();
                 curtain.Activate();   // focused too, for PCs with "scroll inactive windows" turned off
                 capturing = true;
+                if (viewer != null) StreamOn();
                 Status("Controlling Player A's screen. Ctrl+Alt+X to come back.");
             }
             else
             {
                 capturing = false;
+                if (viewer != null) StreamOn();
                 Send(Proto.ReleaseAll, 0, 0, 0);
                 Array.Clear(sentBtn, 0, 5);
                 curtain.Hide();

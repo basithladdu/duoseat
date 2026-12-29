@@ -11,6 +11,7 @@ namespace DuoSeat
         static void Main(string[] args)
         {
             W.MakeDpiAware();
+            Fast.Go();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
